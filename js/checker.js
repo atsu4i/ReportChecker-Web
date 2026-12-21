@@ -35,38 +35,15 @@
     return text.slice(0, limit) + "…";
   }
 
-  function isFullwidth(ch) {
-    var code = ch.codePointAt(0);
-    return (
-      (code >= 0x3000 && code <= 0x303f) ||
-      (code >= 0x3040 && code <= 0x309f) ||
-      (code >= 0x30a0 && code <= 0x30ff) ||
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0xff00 && code <= 0xffef)
-    );
-  }
-
-  function visualWidth(text) {
-    var w = 0;
-    for (var i = 0; i < text.length; i++) {
-      w += isFullwidth(text[i]) ? 1.0 : 0.5;
-    }
-    return w;
-  }
-
   function reEscape(s) {
     return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-
-  // Python の float 文字列化に合わせる（8 -> "8.0", 10.5 -> "10.5"）。
-  function pyFloat(n) {
-    return Number.isInteger(n) ? n.toFixed(1) : String(n);
   }
 
   // 結果コレクタ（models.py CheckResult 相当）
   function Result() {
     this.issues = [];
     this.caseObj = null;
+    this.summaryChars = null; // 症例要約の文字数（テンプレート症例のみ）
   }
   Result.prototype.add = function (o) {
     this.issues.push({
@@ -797,91 +774,98 @@
   // ==========================================================================
 
   // ==========================================================================
-  // 分量（layout.py）
+  // 分量（length.py）— 症例要約は1,200字以内（2026-12 実施要領）
+  //   全角換算か否かが示されていないため、文字の種類は厳しい方で数える:
+  //   - 全角・半角を区別せず1文字を1字（半角英数字・記号も1字）
+  //   - 空白（半角・全角スペース、タブなど）と改行は数えない
+  //     （Word の「文字数（スペースを含めない）」相当）
+  //   - 数える範囲は症例要約欄の本文のみ（「症例要約」ラベルは除く）
+  //   旧来の「30行以内・80%以上」の行数推定は廃止。
   // ==========================================================================
-  var DEFAULT_CELL_WIDTH_PT = 482.0;
-  var DEFAULT_FONT_SIZE_PT = 10.5;
-  var MAX_LINES = 30;
-  var MIN_LINES = 24;
+  var MAX_SUMMARY_CHARS = 1200;
 
-  function summaryCellWidthPt(summaryTc) {
-    var tcPr = directChildren(summaryTc, "tcPr")[0];
-    if (!tcPr) return DEFAULT_CELL_WIDTH_PT;
-    var tcW = directChildren(tcPr, "tcW")[0];
-    if (!tcW) return DEFAULT_CELL_WIDTH_PT;
-    var widthTwips = parseInt(wAttr(tcW, "w") || "0", 10);
-    if (isNaN(widthTwips) || widthTwips <= 0) return DEFAULT_CELL_WIDTH_PT;
-    return Math.max(100.0, (widthTwips - 216) / 20);
-  }
-  function dominantFontSizePt(summaryTc) {
-    var sizes = {};
-    descendants(summaryTc, "r").forEach(function (r) {
-      var rPr = directChildren(r, "rPr")[0];
-      if (!rPr) return;
-      var sz = directChildren(rPr, "sz")[0];
-      if (!sz) return;
-      var val = wAttr(sz, "val");
-      if (!val) return;
-      var textLen = 0;
-      descendants(r, "t").forEach(function (t) { textLen += (t.textContent || "").length; });
-      if (textLen === 0) return;
-      var pt = parseInt(val, 10) / 2.0;
-      sizes[pt] = (sizes[pt] || 0) + textLen;
-    });
-    var keys = Object.keys(sizes);
-    if (!keys.length) return DEFAULT_FONT_SIZE_PT;
-    keys.sort(function (a, b) { return sizes[b] - sizes[a]; });
-    return parseFloat(keys[0]);
-  }
-  function estimateSummaryLines(caseTableEl) {
-    var rows = directChildren(caseTableEl, "tr");
-    var summaryTc = rowCells(rows[6])[0];
-    var cellWidthPt = summaryCellWidthPt(summaryTc);
-    var fontSizePt = dominantFontSizePt(summaryTc);
-    var charsPerLine = cellWidthPt / fontSizePt;
+  // Python の str.isspace() と同じ空白類（Unicode の空白すべて）。
+  var SPACE_RE = /[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
 
-    var totalLines = 0;
-    directChildren(summaryTc, "p").forEach(function (p) {
-      var text = "";
-      var explicitBreaks = 0;
-      directChildren(p, "r").forEach(function (r) {
-        var ch = r.childNodes;
-        for (var i = 0; i < ch.length; i++) {
-          var n = ch[i];
-          if (n.nodeType === 1 && n.namespaceURI === WORD_NS) {
-            if (n.localName === "t") text += n.textContent || "";
-            else if (n.localName === "br") explicitBreaks += 1;
-          }
-        }
-      });
-      var stripped = text.trim();
-      if (stripped === "症例要約") return;
-      if (!stripped && explicitBreaks === 0) { totalLines += 1; return; }
-      var visual = visualWidth(text);
-      var wrap = Math.max(1, Math.ceil(visual / charsPerLine));
-      totalLines += wrap + explicitBreaks;
-    });
-    return { estimated: totalLines, charsPerLine: charsPerLine, pt: fontSizePt };
+  function isCounted(ch) { return !SPACE_RE.test(ch); }
+
+  function countSummaryChars(summary) {
+    var n = 0;
+    for (var ch of (summary || "")) if (isCounted(ch)) n += 1;
+    return n;
   }
-  function checkSummaryLayout(caseTableEl, result) {
-    var rows = directChildren(caseTableEl, "tr");
-    if (rows.length < 7) return;
-    var est = estimateSummaryLines(caseTableEl);
-    if (est.estimated > MAX_LINES) {
-      result.add({
-        category: "分量", severity: SEVERITY_ERROR,
-        message: "症例要約が30行を超過する可能性があります（推定 " + est.estimated + " 行 / " +
-          pyFloat(est.pt) + "pt × 約" + Math.round(est.charsPerLine) + "字/行で換算）",
-        suggestion: "本文を圧縮するか、Word上で実際の行数を確認のうえ調整してください",
-      });
-    } else if (est.estimated < MIN_LINES) {
-      var pct = Math.floor(est.estimated / MAX_LINES * 100);
-      result.add({
-        category: "分量", severity: SEVERITY_INFO,
-        message: "症例要約欄の埋まり度が低い可能性があります（推定 " + est.estimated + "/30 行 = 約" + pct + "%）",
-        suggestion: "80%（24行）以上を目安に内容を充実させてください",
-      });
+
+  // 参考値用: East Asian Width が W/F/A の範囲（Python unicodedata 15.1 から生成）
+  var EAW_WIDE_SRC =
+    "a1 a4 a7-a8 aa ad-ae b0-b4 b6-ba bc-bf c6 d0 d7-d8 de-e1 e6 e8-ea ec-ed f0 f2-f3 f7-fa fc fe 101 111 " +
+    "113 11b 126-127 12b 131-133 138 13f-142 144 148-14b 14d 152-153 166-167 16b 1ce 1d0 1d2 1d4 1d6 1d8 1da " +
+    "1dc 251 261 2c4 2c7 2c9-2cb 2cd 2d0 2d8-2db 2dd 2df 300-36f 391-3a1 3a3-3a9 3b1-3c1 3c3-3c9 401 410-44f " +
+    "451 1100-115f 2010 2013-2016 2018-2019 201c-201d 2020-2022 2024-2027 2030 2032-2033 2035 203b 203e 2074 " +
+    "207f 2081-2084 20ac 2103 2105 2109 2113 2116 2121-2122 2126 212b 2153-2154 215b-215e 2160-216b " +
+    "2170-2179 2189 2190-2199 21b8-21b9 21d2 21d4 21e7 2200 2202-2203 2207-2208 220b 220f 2211 2215 221a " +
+    "221d-2220 2223 2225 2227-222c 222e 2234-2237 223c-223d 2248 224c 2252 2260-2261 2264-2267 226a-226b " +
+    "226e-226f 2282-2283 2286-2287 2295 2299 22a5 22bf 2312 231a-231b 2329-232a 23e9-23ec 23f0 23f3 " +
+    "2460-24e9 24eb-254b 2550-2573 2580-258f 2592-2595 25a0-25a1 25a3-25a9 25b2-25b3 25b6-25b7 25bc-25bd " +
+    "25c0-25c1 25c6-25c8 25cb 25ce-25d1 25e2-25e5 25ef 25fd-25fe 2605-2606 2609 260e-260f 2614-2615 261c " +
+    "261e 2640 2642 2648-2653 2660-2661 2663-2665 2667-266a 266c-266d 266f 267f 2693 269e-269f 26a1 " +
+    "26aa-26ab 26bd-26bf 26c4-26e1 26e3 26e8-26ff 2705 270a-270b 2728 273d 274c 274e 2753-2755 2757 " +
+    "2776-277f 2795-2797 27b0 27bf 2b1b-2b1c 2b50 2b55-2b59 2e80-2e99 2e9b-2ef3 2f00-2fd5 2ff0-303e " +
+    "3041-3096 3099-30ff 3105-312f 3131-318e 3190-31e3 31ef-321e 3220-4dbf 4e00-a48c a490-a4c6 a960-a97c " +
+    "ac00-d7a3 e000-faff fe00-fe19 fe30-fe52 fe54-fe66 fe68-fe6b ff01-ff60 ffe0-ffe6 fffd 16fe0-16fe4 " +
+    "16ff0-16ff1 17000-187f7 18800-18cd5 18d00-18d08 1aff0-1aff3 1aff5-1affb 1affd-1affe 1b000-1b122 1b132 " +
+    "1b150-1b152 1b155 1b164-1b167 1b170-1b2fb 1f004 1f0cf 1f100-1f10a 1f110-1f12d 1f130-1f169 1f170-1f1ac " +
+    "1f200-1f202 1f210-1f23b 1f240-1f248 1f250-1f251 1f260-1f265 1f300-1f320 1f32d-1f335 1f337-1f37c " +
+    "1f37e-1f393 1f3a0-1f3ca 1f3cf-1f3d3 1f3e0-1f3f0 1f3f4 1f3f8-1f43e 1f440 1f442-1f4fc 1f4ff-1f53d " +
+    "1f54b-1f54e 1f550-1f567 1f57a 1f595-1f596 1f5a4 1f5fb-1f64f 1f680-1f6c5 1f6cc 1f6d0-1f6d2 1f6d5-1f6d7 " +
+    "1f6dc-1f6df 1f6eb-1f6ec 1f6f4-1f6fc 1f7e0-1f7eb 1f7f0 1f90c-1f93a 1f93c-1f945 1f947-1f9ff 1fa70-1fa7c " +
+    "1fa80-1fa88 1fa90-1fabd 1fabf-1fac5 1face-1fadb 1fae0-1fae8 1faf0-1faf8 20000-2fffd 30000-3fffd " +
+    "e0100-e01ef f0000-ffffd 100000-10fffd";
+  var EAW_WIDE = EAW_WIDE_SRC.split(" ").map(function (t) {
+    var ab = t.split("-");
+    var a = parseInt(ab[0], 16);
+    return [a, ab.length > 1 ? parseInt(ab[1], 16) : a];
+  });
+  function isEawWide(code) {
+    var lo = 0, hi = EAW_WIDE.length - 1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (code < EAW_WIDE[mid][0]) hi = mid - 1;
+      else if (code > EAW_WIDE[mid][1]) lo = mid + 1;
+      else return true;
     }
+    return false;
+  }
+  // 参考値: 半角文字を0.5字として数えた全角換算の文字数（空白と改行は数えない）
+  function countSummaryCharsFullwidthEquiv(summary) {
+    var w = 0;
+    for (var ch of (summary || "")) {
+      if (!isCounted(ch)) continue;
+      w += isEawWide(ch.codePointAt(0)) ? 1.0 : 0.5;
+    }
+    return w;
+  }
+
+  function fmtNum(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  // Python の format(x, ".0f") と同じ偶数丸め（0.5刻みの値で差が出るため）
+  function roundHalfEven(x) {
+    var r = Math.round(x);
+    if (Math.abs(x - Math.trunc(x)) === 0.5 && r % 2 !== 0) r -= 1;
+    return r;
+  }
+
+  function checkSummaryLength(caseObj, result) {
+    var count = countSummaryChars(caseObj.summary);
+    result.summaryChars = count;
+    if (count <= MAX_SUMMARY_CHARS) return;
+    var over = count - MAX_SUMMARY_CHARS;
+    var fullwidth = countSummaryCharsFullwidthEquiv(caseObj.summary);
+    result.add({
+      category: "分量", severity: SEVERITY_ERROR,
+      message: "症例要約が" + fmtNum(MAX_SUMMARY_CHARS) + "字を超えています（" +
+        fmtNum(count) + "字、" + fmtNum(over) + "字超過）",
+      suggestion: fmtNum(over) + "字以上削ってください。半角英数字・記号も1字、空白と改行は数えていません" +
+        "（参考: 半角を0.5字とする全角換算では約" + fmtNum(roundHalfEven(fullwidth)) + "字）",
+    });
   }
 
   // ==========================================================================
@@ -926,6 +910,7 @@
     var result = new Result();
     checkMaskedHeader(caseObj, result);
     checkCaseBody(caseObj, result);
+    checkSummaryLength(caseObj, result);
     return result.issues;
   }
 
@@ -973,10 +958,7 @@
       result.caseObj = caseObj;
       checkMaskedHeader(caseObj, result);
       checkCaseBody(caseObj, result);
-      var caseTableEl = bodyTables[caseObj.table_index];
-      if (caseTableEl && directChildren(caseTableEl, "tr").length >= 7) {
-        checkSummaryLayout(caseTableEl, result);
-      }
+      checkSummaryLength(caseObj, result);
       return { result: result, caseObj: caseObj, templateOk: templateOk };
     }
 
@@ -1011,7 +993,10 @@
       if (!body) return { case: null, findings: [], templateOk: false, error: "本文（body）が見つかりません" };
       var bodyTables = directChildren(body, "tbl");
       var out = runChecksMasked(body, bodyTables);
-      return { case: out.caseObj, findings: out.result.issues, templateOk: out.templateOk, error: null };
+      return {
+        case: out.caseObj, findings: out.result.issues, templateOk: out.templateOk, error: null,
+        summaryChars: out.result.summaryChars == null ? null : out.result.summaryChars,
+      };
     } catch (e) {
       return { case: null, findings: [], templateOk: false, error: (e && e.message) ? e.message : String(e) };
     }
@@ -1021,6 +1006,9 @@
     check: check,
     runMaskedOnCase: runMaskedOnCase,
     checkPii: checkPii,
+    countSummaryChars: countSummaryChars,
+    countSummaryCharsFullwidthEquiv: countSummaryCharsFullwidthEquiv,
+    MAX_SUMMARY_CHARS: MAX_SUMMARY_CHARS,
     SEVERITY_ERROR: SEVERITY_ERROR,
     SEVERITY_WARN: SEVERITY_WARN,
     SEVERITY_INFO: SEVERITY_INFO,

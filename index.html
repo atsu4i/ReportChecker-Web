@@ -49,7 +49,7 @@
   .kv { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   .kv .k { font-size: 11px; color: var(--muted); }
   .kv .v { font-weight: 700; word-break: break-all; }
-  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 12px 0; }
   .metric { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 10px 12px; text-align: center; }
   .metric .n { font-size: 26px; font-weight: 800; }
   .metric .l { font-size: 12px; color: var(--muted); }
@@ -124,7 +124,8 @@
       <b>表記・構成・分量</b><br>
       ・必須セクション（主訴・現病歴・入院時所見・検査所見・鑑別診断・経過・家族への説明・退院後経過）<br>
       ・NG表現（にて／採血／〜と思われる／●●剤／カ月／体言＋あり 等）、年齢呼称、検査名称、記載順（現症・検査）<br>
-      ・スペース（5.2kg→5.2 kg）、記号（カンマ後スペース・全角/半角混在・μ・標準外括弧・句読点統一）、略号（CRE→Cre 等）、かな表記、小児薬用量、症例要約の分量（30行以内・80%以上）
+      ・スペース（5.2kg→5.2 kg）、記号（カンマ後スペース・全角/半角混在・μ・標準外括弧・句読点統一）、略号（CRE→Cre 等）、かな表記、小児薬用量<br>
+      ・症例要約の文字数（1,200字以内。半角英数字・記号も1字、空白と改行は数えない。「症例要約」の見出しは除く）… 超過は 🔴 ERROR
     </div>
   </details>
   <details>
