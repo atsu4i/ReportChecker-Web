@@ -134,12 +134,24 @@
       1. 患者ID・受持期間・年齢・性別を削除し、具体的な日付を相対表記（第N病日 等）に直した<b>マスク版Word</b>を用意<br>
       2. <b>分野番号を必ず記入</b>（指導医の割り振りに使われます）<br>
       3. このツールでチェックし、🔴 ERROR（特に個人情報の残存）が無いことを確認<br>
-      4. 確認できたら、その .docx を「れぽぼっと」にDMで送付（新規提出は独自IDなしでそのまま）<br>
-      5. 修正版は<b>独自ID（例 S03-05-26-0001）をファイル名か本文に含める</b>（IDの並びは崩さない）
+      4. 下の「カルテIDと受持期間の暗号化」で、カルテID・受持期間を暗号化した1行（<code>RC1.</code>…）を作る<br>
+      5. 確認できたら、その .docx を「れぽぼっと」にDMで送付。<b>メッセージの本文に暗号化した1行を貼る</b>（新規提出では必須。独自IDは付けずにそのまま）<br>
+      6. 修正版は<b>独自ID（例 S03-05-26-0001）をファイル名か本文に含める</b>（IDの並びは崩さない）
     </div>
   </details>
 
   <div id="result"></div>
+
+  <div class="card" id="encrypt-card">
+    <div class="diag" style="font-size:16px">🔐 カルテIDと受持期間の暗号化（れぽぼっとに一緒に送る1行）</div>
+    <p style="margin:0 0 8px;font-size:13px">新規提出のときは、マスク版Wordを送るメッセージの本文に、ここで作った <code>RC1.</code> で始まる1行を貼ってください（<b>必須</b>）。
+      担当指導医は、れぽぼっとのボタンでカルテIDと受持期間を確認します。添削中にKIDSや共有フォルダのExcelへ実データを入れる必要はありません。</p>
+    <p class="privacy" style="margin:0 0 8px">✅ この暗号化欄は、アクセス解析も含めてこのページのほかの部分から切り離した枠の中で動きます。入力した内容はブラウザの中だけで暗号化され、どこにも送られません。
+      うまく表示されないときは <a href="encrypt.html" target="_blank" rel="noopener">暗号化ページ（別画面）</a> を使ってください。</p>
+    <iframe id="encrypt-frame" src="encrypt.html?embed=1" title="カルテIDと受持期間の暗号化"
+      sandbox="allow-scripts" allow="clipboard-write" referrerpolicy="no-referrer"
+      style="width:100%;height:560px;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
+  </div>
 
   <p class="foot">
     Python 不要・インストール不要。チェックロジック（<code>js/checker.js</code>）は
