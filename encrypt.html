@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>カルテID暗号化（専攻医用）</title>
+<style>body{font-family:"Yu Gothic UI","Meiryo","Hiragino Sans",sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#222;line-height:1.6}
+h1{font-size:1.35em;margin-bottom:4px}
+.sub{color:#555;margin-top:0}
+.banner{background:#fff4d6;border:1px solid #e0b84a;padding:8px 12px;border-radius:6px;margin:12px 0}
+.banner.danger{background:#fde8e8;border-color:#d66}
+label{display:block;font-weight:bold;margin-top:14px}
+input[type=text],input[type=date],input[type=password]{font-size:1.05em;padding:6px 8px;width:16em;max-width:100%}
+textarea{width:100%;box-sizing:border-box;font-family:Consolas,Menlo,monospace;font-size:.92em;padding:6px}
+button{font-size:1em;padding:7px 18px;margin:12px 8px 0 0;cursor:pointer}
+button.primary{background:#1d5fa8;color:#fff;border:1px solid #154a85;border-radius:4px}
+.msg{margin-top:12px;min-height:1.4em}
+.err{color:#b00020;font-weight:bold}
+.ok{color:#0a6b2d;font-weight:bold}
+table.res{border-collapse:collapse;margin-top:12px;font-size:1.1em}
+table.res th,table.res td{border:1px solid #bbb;padding:6px 14px;text-align:left}
+table.res th{background:#f2f2f2}
+.small{font-size:.88em;color:#555}
+code{background:#f3f3f3;padding:1px 4px}
+</style>
+</head>
+<body>
+<h1>カルテIDと受持期間の暗号化（専攻医用）</h1>
+<p class="sub">院外研修中で院内の共有フォルダが使えないときに使います。</p>
+<div class="banner" id="keyinfo">鍵を確認しています…</div>
+<p class="small">入力した内容はこのページの中だけで暗号化され、インターネットには送られません（このページは通信をしない設定です）。暗号化した文字列は、担当の指導医だけが院内の復号ツールで読めます。</p>
+
+<label for="cid">カルテID</label>
+<input type="text" id="cid" autocomplete="off" spellcheck="false">
+<label for="from">受持開始日</label>
+<input type="date" id="from">
+<label for="to">受持終了日</label>
+<input type="date" id="to">
+<div>
+<button class="primary" id="go">暗号化する</button>
+<button id="clear">入力を消す</button>
+</div>
+<div class="msg" id="msg"></div>
+
+<div id="outbox" style="display:none">
+<label for="out">暗号化した文字列（この1行をそのまま送ってください）</label>
+<textarea id="out" rows="5" readonly></textarea>
+<button class="primary" id="copy">コピーする</button>
+<p class="small">Slackに貼るときは、文字が書式に変わらないよう <code>```</code> で囲むと確実です。カルテIDそのものはSlackやメールに書かないでください。</p>
+</div>
+
+<script id="rc-key" type="application/json">
+{"label":"本番 2027年度","created":"2026-12-22","kid":"3919d8c2","jwk":{"kty":"RSA","n":"uH-sOqNAned04Du5hysLAEnVyyYIWCBXf70Y-cCK2VppRMdW6eTOWuvNstiTUo7PxQVcIyoiQLSmZ-jwDw35bxR8-8mUBqvnEkNRAB6GEs6T2m-eynsfQiQ2aSj9YCb2QvGqOJpMFw4XKrrdQH3AFaP1ZosHRROpOSAUVI6BvKPdjghz84ZXpc73rk2Y--Eissv85g4KpnFpU3s88-8adTjj4WaqH8Yf7o-cqJVghYbcOJkguGppMLkOJgR3MOCSj1J47hzCxcgKXu-xGhdcTRnMMtdYPDT8rOa6ycyuzk3GFOiSss29r6LWko5AgQVDfwSSVna5P3grk4yAH6d5zw","e":"AQAB"}}
+</script>
+<script>
+// rc-core.js : shared crypto core for the ID encryption prototype.
+// Format "RC1.<kid>.<ciphertext>"
+//   kid        = first 8 hex chars of SHA-256(modulus n bytes)
+//   ciphertext = base64url( RSA-OAEP(SHA-256, MGF1-SHA-256, empty label) )
+//   plaintext  = UTF-8 "RC1\t<chart id>\t<from YYYY-MM-DD>\t<to YYYY-MM-DD>"
+// Everything runs locally with Web Crypto. Nothing is sent anywhere.
+const RC = (() => {
+  const VERSION = 'RC1';
+  const ALG = { name: 'RSA-OAEP', hash: 'SHA-256' };
+  const MAX_PLAIN_BYTES = 190; // 2048-bit key, OAEP SHA-256: 256 - 2*32 - 2
+
+  function subtle() {
+    const c = (typeof globalThis !== 'undefined' && globalThis.crypto) || null;
+    if (!c || !c.subtle) {
+      throw new Error('このブラウザでは暗号機能（Web Crypto）が使えません。Edge・Chrome・Firefox・Safari の新しい版で開いてください。');
+    }
+    return c.subtle;
+  }
+
+  function b64uEncode(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function b64uDecode(str) {
+    let s = str.replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function kidOf(jwk) {
+    const digest = new Uint8Array(await subtle().digest('SHA-256', b64uDecode(jwk.n)));
+    let hex = '';
+    for (let i = 0; i < 4; i++) hex += digest[i].toString(16).padStart(2, '0');
+    return hex;
+  }
+
+  function cleanJwk(jwk, usage) {
+    const out = { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: 'RSA-OAEP-256', ext: true, key_ops: [usage] };
+    if (usage === 'decrypt') {
+      for (const k of ['d', 'p', 'q', 'dp', 'dq', 'qi']) out[k] = jwk[k];
+    }
+    return out;
+  }
+
+  // Key wrapper: { label, created, kid, jwk }
+  function readKeyBlock(id) {
+    const el = document.getElementById(id);
+    if (!el) throw new Error('鍵が見つかりません。');
+    const text = el.textContent.trim();
+    if (!text || text.startsWith('KEY_NOT_SET')) throw new Error('このファイルにはまだ鍵が入っていません。鍵作成ツールで鍵を入れてください。');
+    return JSON.parse(text);
+  }
+
+  function isDate(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s); }
+
+  function validate(rec) {
+    const id = (rec.id || '').trim();
+    if (!id) throw new Error('カルテIDを入力してください。');
+    if (/[\t\r\n]/.test(id)) throw new Error('カルテIDに改行やタブは使えません。');
+    if (!isDate(rec.from) || !isDate(rec.to)) throw new Error('受持期間の開始日と終了日を入力してください。');
+    if (rec.from > rec.to) throw new Error('受持期間の開始日が終了日より後になっています。');
+    return { id, from: rec.from, to: rec.to };
+  }
+
+  async function encrypt(wrapper, rec) {
+    const r = validate(rec);
+    const plain = new TextEncoder().encode([VERSION, r.id, r.from, r.to].join('\t'));
+    if (plain.length > MAX_PLAIN_BYTES) throw new Error('カルテIDが長すぎます。');
+    const key = await subtle().importKey('jwk', cleanJwk(wrapper.jwk, 'encrypt'), ALG, false, ['encrypt']);
+    const ct = new Uint8Array(await subtle().encrypt(ALG, key, plain));
+    const kid = await kidOf(wrapper.jwk);
+    return VERSION + '.' + kid + '.' + b64uEncode(ct);
+  }
+
+  // Remove spaces, line breaks, Slack code marks, quotes and invisible characters.
+  function normalizeToken(text) {
+    return (text || '').replace(/[\s`'"\u200B-\u200D\uFEFF]/g, '');
+  }
+
+  async function decrypt(wrapper, text) {
+    const token = normalizeToken(text);
+    const m = /^RC1\.([0-9a-f]{8})\.([A-Za-z0-9_-]+)$/.exec(token);
+    if (!m) throw new Error('暗号文の形が正しくありません。「RC1.」で始まる1行をそのまま貼り付けてください。');
+    const kid = await kidOf(wrapper.jwk);
+    if (m[1] !== kid) throw new Error('この暗号文は別の鍵で作られています（暗号文の鍵ID ' + m[1] + '、この復号ツールの鍵ID ' + kid + '）。');
+    const key = await subtle().importKey('jwk', cleanJwk(wrapper.jwk, 'decrypt'), ALG, false, ['decrypt']);
+    let plainBuf;
+    try {
+      plainBuf = await subtle().decrypt(ALG, key, b64uDecode(m[2]));
+    } catch (e) {
+      throw new Error('復号できませんでした。文字列が途中で切れていないか、別の文字が混ざっていないか確かめてください。');
+    }
+    const parts = new TextDecoder('utf-8', { fatal: true }).decode(plainBuf).split('\t');
+    if (parts.length !== 4 || parts[0] !== VERSION) throw new Error('復号した中身の形が正しくありません。');
+    return { id: parts[1], from: parts[2], to: parts[3] };
+  }
+
+  async function generate(label) {
+    const pair = await subtle().generateKey(
+      { name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true, ['encrypt', 'decrypt']);
+    const pub = await subtle().exportKey('jwk', pair.publicKey);
+    const priv = await subtle().exportKey('jwk', pair.privateKey);
+    const kid = await kidOf(pub);
+    const created = new Date().toISOString().slice(0, 10);
+    return {
+      kid,
+      publicWrapper: { label, created, kid, jwk: { kty: pub.kty, n: pub.n, e: pub.e } },
+      privateWrapper: { label, created, kid, jwk: cleanJwk(priv, 'decrypt') },
+    };
+  }
+
+  // ---- password protection of the private key (for the decryption HTML) ----
+  // enc = { kdf: 'PBKDF2-SHA256', iter, salt, iv, ct } ; ct = AES-256-GCM(JSON of jwk)
+  const PBKDF2_ITER = 600000;
+
+  async function passwordKey(password, salt, iter) {
+    const base = await subtle().importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+    return subtle().deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+
+  async function protect(privateWrapper, password) {
+    if (!password || password.length < 8) throw new Error('パスワードは8文字以上にしてください。');
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await passwordKey(password, salt, PBKDF2_ITER);
+    const ad = new TextEncoder().encode(privateWrapper.kid);
+    const ct = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv, additionalData: ad }, key,
+      new TextEncoder().encode(JSON.stringify(privateWrapper.jwk))));
+    return {
+      label: privateWrapper.label, created: privateWrapper.created, kid: privateWrapper.kid,
+      enc: { kdf: 'PBKDF2-SHA256', iter: PBKDF2_ITER, salt: b64uEncode(salt), iv: b64uEncode(iv), ct: b64uEncode(ct) },
+    };
+  }
+
+  function isProtected(wrapper) { return !!(wrapper && wrapper.enc && !wrapper.jwk); }
+
+  async function unlock(wrapper, password) {
+    if (!isProtected(wrapper)) return wrapper;
+    if (!password) throw new Error('パスワードを入力してください。');
+    const e = wrapper.enc;
+    if (e.kdf !== 'PBKDF2-SHA256') throw new Error('この鍵の保護方式には対応していません。');
+    const key = await passwordKey(password, b64uDecode(e.salt), e.iter);
+    let plain;
+    try {
+      plain = await subtle().decrypt({ name: 'AES-GCM', iv: b64uDecode(e.iv), additionalData: new TextEncoder().encode(wrapper.kid) },
+        key, b64uDecode(e.ct));
+    } catch (err) {
+      throw new Error('パスワードが違います。');
+    }
+    const jwk = JSON.parse(new TextDecoder().decode(plain));
+    if (await kidOf(jwk) !== wrapper.kid) throw new Error('鍵の中身が壊れています。');
+    return { label: wrapper.label, created: wrapper.created, kid: wrapper.kid, jwk };
+  }
+
+  return { VERSION, encrypt, decrypt, generate, kidOf, normalizeToken, readKeyBlock, b64uDecode, b64uEncode,
+    protect, unlock, isProtected };
+})();
+if (typeof module !== 'undefined') module.exports = RC;
+
+</script>
+<script>
+(function(){
+  const $ = (id) => document.getElementById(id);
+  const msg = (text, cls) => { $('msg').textContent = text; $('msg').className = 'msg ' + (cls || ''); };
+  let wrapper = null;
+  try {
+    wrapper = RC.readKeyBlock('rc-key');
+    $('keyinfo').textContent = '鍵ID ' + wrapper.kid + '（' + wrapper.label + '、' + wrapper.created + ' 作成）';
+    if (/試作/.test(wrapper.label)) $('keyinfo').className = 'banner danger';
+    else $('keyinfo').className = 'banner';
+  } catch (e) {
+    $('keyinfo').textContent = e.message; $('keyinfo').className = 'banner danger';
+  }
+  $('go').addEventListener('click', async () => {
+    $('outbox').style.display = 'none';
+    if (!wrapper) { msg('鍵が入っていないため暗号化できません。', 'err'); return; }
+    try {
+      const token = await RC.encrypt(wrapper, { id: $('cid').value, from: $('from').value, to: $('to').value });
+      $('out').value = token;
+      $('outbox').style.display = '';
+      msg('暗号化しました。下の文字列を送ってください。', 'ok');
+    } catch (e) { msg(e.message, 'err'); }
+  });
+  $('copy').addEventListener('click', async () => {
+    const t = $('out').value;
+    try { await navigator.clipboard.writeText(t); msg('コピーしました。', 'ok'); }
+    catch (e) { $('out').focus(); $('out').select(); document.execCommand && document.execCommand('copy'); msg('文字列を選択しました。コピーされていなければ Ctrl+C（Macは⌘+C）でコピーしてください。', 'ok'); }
+  });
+  $('clear').addEventListener('click', () => {
+    ['cid', 'from', 'to', 'out'].forEach((id) => { $(id).value = ''; });
+    $('outbox').style.display = 'none'; msg('');
+  });
+})();
+</script>
+</body>
+</html>
