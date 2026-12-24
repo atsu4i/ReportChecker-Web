@@ -585,6 +585,11 @@
   var LAB_UNIT_AFTER = /^\s*(\/|／|個|℃|mmHg|mg|g|mL|ml|IU|U|mEq|mmol|mol|μ|µ|ng|pg)/;
   var NAME_HONORIFIC = /([一-龥々]{2,4})(様|氏|さん|くん|ちゃん)/g;
   var NAME_EXCLUDE = ["患者", "母親", "父親", "本人", "家族", "医師", "看護"];
+  // 「様」が敬称ではない場合（Python版 checker/rules/pii.py・GAS版 slack_gas/Pii.gs と同じ規則）。
+  //  - 「発症様式」「様子」「様相」など「様」で始まる語、「水様便」「仮面様顔貌」など「様」の直後に所見の名詞が続くもの
+  //  - 「食物残渣様」「川崎病様」「犬吠様」など、「様」の直前が所見・病名の語尾（＝「〜のような」）
+  var SAMA_WORD_AFTER = /^(式|子|態|々|相(?!談)|便|物|液|顔|症|疹|斑|音|影|像|咳|腫|所見|変化|構造|病変|発作|呼吸|運動|嘔吐|痙攣|疾患|反応|徴候|陰影|陥凹|隆起|硬結|浮腫)/;
+  var SAMA_LIKE_BEFORE = /(菌|病|症|炎|熱|疹|疱|痘|斑|腫|瘍|瘤|膿|膜|血|便|粒|状|性|渣|液|汁|物|痰|尿|涙|泡|塊|片|影|像|痕|核|毒|質|胞|群|化|吐|痢|咳|嗽|攣|痛|吠|声|舌|管|腔|喘息|喘鳴|発作|結石|結節|肉芽|重積|仮面|満月|所見|反応|運動|呼吸|顔貌|浸潤|構造|同|模|異|多種多)$/;
 
   function checkPii(text, result) {
     if (!text || !text.trim()) return;
@@ -616,6 +621,8 @@
     });
     eachMatch(NAME_HONORIFIC, text, function (m) {
       if (NAME_EXCLUDE.indexOf(m[1]) >= 0) return;
+      if (m[2] === "様" &&
+          (SAMA_WORD_AFTER.test(text.slice(m.index + m[0].length)) || SAMA_LIKE_BEFORE.test(m[1]))) return;
       result.add({
         category: "個人情報", severity: SEVERITY_WARN,
         message: "氏名の可能性がある表現です。マスク版では氏名を記載しないでください",
